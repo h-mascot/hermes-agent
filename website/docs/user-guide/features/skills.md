@@ -331,6 +331,45 @@ complete quarantined bundle and records the source URL, exact content hash,
 scanner version, findings, timestamp, and fresh-or-cached status in
 `skills/.hub/lock.json`.
 
+### Optional pre-install scanner
+
+Skills Hub installs can run an additional local scanner after the built-in
+security guard and before activation. Configure it in your profile's
+`config.yaml`:
+
+```yaml
+skills:
+  install_scanner:
+    command: ["/absolute/path/to/python", "/absolute/path/to/skill-scan.py", "--json", "--no-parallel"]
+    timeout: 120
+```
+
+Use a trusted, locally reviewed scanner. Hermes appends the absolute quarantine
+directory to this argument list and runs the command without a shell. An empty
+`command: []` disables this optional scanner; the built-in guard still applies.
+The timeout must be greater than zero and at most 600 seconds.
+
+The scanner must return a JSON object containing the scanned `path`,
+`files_scanned`, `active_findings`, `max_severity`, and a `findings` list.
+Each finding must include its `severity` and a boolean `suppressed` value.
+The active count and maximum severity must agree with the individual findings.
+Expected exit codes are 0 for SAFE, LOW, or MEDIUM; 1 for HIGH; and 2 for CRITICAL.
+
+- SAFE proceeds to the remaining installer checks.
+- LOW and MEDIUM require explicit interactive approval. `--force` and skipped
+  confirmation do not grant that approval.
+- HIGH and CRITICAL block installation.
+- Invalid configuration, an unavailable scanner, timeout, crash, malformed or
+  incomplete output, or contradictory results stop installation.
+
+If a scan fails, correct the scanner or its configuration and retry the install;
+the retry scans a newly staged bundle. Rejected scans leave the existing skill
+and installation record intact, and staging is cleaned up. For updates, the
+installer retains the original files while moving the replacement and saving its
+installation record. A caught failure or interruption during those steps restores
+the original files and record. This recovery does not cover abrupt process
+termination or power loss.
+
 ### Advisory SkillEvaluator scan
 
 In addition to the built-in security scanner (which enforces the install
