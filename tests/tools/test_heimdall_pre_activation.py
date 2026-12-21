@@ -235,26 +235,40 @@ def installed_original(installation, monkeypatch):
         for path in target.rglob("*") if path.is_file()
     }
     original_record = hub.HubLockFile().get_installed(bundle.name)
+    original_load = load_through_hermes(installation)
+    assert original_load["success"] is True
     bundle.files["SKILL.md"] = BODY.replace("hello", "updated hello")
-    return original_files, original_record
+    return original_files, original_record, original_load
+
+
+def load_through_hermes(installation):
+    """Load the skill through Hermes's real skill loader, as served to an agent."""
+    import tools.skills_tool as skills_tool
+
+    return json.loads(skills_tool.skill_view(installation[2].name, preprocess=False))
 
 
 def assert_original_preserved(installation, installed_original):
     _home, state, bundle, target = installation
-    original_files, original_record = installed_original
+    original_files, original_record, original_load = installed_original
     assert {
         path.relative_to(target).as_posix(): path.read_bytes()
         for path in target.rglob("*") if path.is_file()
     } == original_files
     assert hub.HubLockFile().get_installed(bundle.name) == original_record
     assert not list((state / "quarantine").iterdir())
+    # Preserved bytes are only useful if the old copy still loads after the failed update.
+    reloaded = load_through_hermes(installation)
+    assert reloaded["success"] is True
+    assert reloaded["name"] == bundle.name
+    assert reloaded["content"] == original_load["content"] == original_files["SKILL.md"].decode()
 
 
 @pytest.mark.parametrize("mode", [
     "crash", "invalid-json", "timeout", "incomplete",
     "LOW", "MEDIUM", "HIGH", "CRITICAL",
 ])
-def test_failed_update_preserves_original(
+def test_failed_update_preserves_original_and_keeps_it_loadable(
         installation, installed_original, monkeypatch, mode):
     import tools.skills_hub_install as hub_install
 
