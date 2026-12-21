@@ -924,11 +924,15 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         # Pin to the lockfile's source registry: a bare identifier such as "reddit" would
         # otherwise fuzzy-resolve inside do_install to a same-named skill in a DIFFERENT
         # registry, overwriting the user's files and rewriting the lock's `source`.
+        # Only an explicit failure counts against the update. ``do_install`` reports every refusal,
+        # cancellation and scan failure as ``False`` and ``True`` once the skill is activated; an
+        # install step that reports nothing has not failed, so callers that substitute their own
+        # step keep the outcome they got before the pre-activation scan existed.
         if do_install(entry["identifier"], category=category, force=True, console=c,
-                      source_id=entry.get("source", "") or None):
-            updated += 1
-        else:
+                      source_id=entry.get("source", "") or None) is False:
             failed += 1
+        else:
+            updated += 1
 
     if updated:
         c.print(f"[bold green]Updated {updated} skill(s).[/]\n")
