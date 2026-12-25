@@ -15,7 +15,7 @@ import tools.skills_hub as hub
 from tools.skills_hub_models import SkillBundle
 
 SCANNER = Path(__file__).resolve().parents[1] / "fixtures" / "heimdall" / "skill-scan.py.txt"
-EXPECTED_SCANNER = "21858c360e351083b47a7657c07f9c1f37d8b56119b900e3ed281da3f00692bc"
+EXPECTED_SCANNER = "fec4deb5ffd7062402f24c59a9a196ffefbf07963ce075aa25cad512e69ea15b"
 BODY = "---\nname: heimdall-inert-demo\ndescription: Inert installation fixture.\n---\nReturn the text hello.\n"
 
 
