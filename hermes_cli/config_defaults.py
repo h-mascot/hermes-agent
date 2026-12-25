@@ -1374,8 +1374,8 @@ DEFAULT_CONFIG = {
         # Advisory NVIDIA SkillEvaluator Tier 1 scan on `hermes skills install` (alongside the
         # enforcing built-in guard), only if `skillevaluator` is on PATH (uv tool install
         # "skillevaluator @ git+https://github.com/NVIDIA/SkillEvaluator.git"). Informational, never
-        # blocking; secrets-class findings shown red. No-op without it.
-        "tier1_advisory": True,
+        "tier1_advisory": True,  # No-op without it; secrets-class findings shown red.
+        "install_scanner": {"command": [], "timeout": 120},  # Fail closed when configured.
         # Approval gate for skill_manage mutations on BOTH foreground turns and the background
         # review fork. true = ALWAYS stage (SKILL.md too large for an inline prompt): /skills
         # pending, /skills diff <id>, /skills approve|reject <id>.

@@ -671,7 +671,7 @@ def _confirm_install(c: Console, bundle, category: str) -> bool:
 def do_install(identifier: str, category: str = "", force: bool = False,
                console: Optional[Console] = None, skip_confirm: bool = False,
                invalidate_cache: bool = True, name_override: str = "",
-               source_id: Optional[str] = None) -> None:
+               source_id: Optional[str] = None) -> bool:
     """Fetch, quarantine, scan, confirm, and install a skill. ``source_id`` pins resolution to one
     adapter; callers that know the provenance (``do_update``) must pass it so a bare identifier
     cannot resolve to a same-named skill elsewhere."""
@@ -682,17 +682,17 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     ensure_hub_dirs()
     sources = _pinned_sources(c, _sources(), source_id, identifier)
     if sources is None:
-        return
+        return False
     identifier = _full_identifier(identifier, sources, c)
     if not identifier:
-        return
+        return False
     c.print(f"\n[bold]Fetching:[/] {identifier}")
     meta, bundle, _matched_source = _resolve_source_meta_and_bundle(identifier, sources)
     if not bundle:
         _print_fetch_failure(c, sources, identifier, meta=meta, source=_matched_source)
-        return
+        return False
     if not _resolve_url_bundle_name(c, bundle, meta, identifier, name_override, skip_confirm):
-        return
+        return False
 
     # URL-sourced skills: pick a category interactively when none was given (TTY only;
     # non-interactive installs fall through to flat install like every other source).
@@ -708,7 +708,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         c.print(f"[yellow]Warning:[/] '{bundle.name}' is already installed at {existing['install_path']}")
         if not force:
             c.print("Use --force to reinstall.\n")
-            return
+            return False
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
 
@@ -716,37 +716,68 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         q_path = quarantine_bundle(bundle)
     except ValueError as exc:
         _invalid_path(c, bundle, exc)
-        return
+        return False
     c.print(f"[dim]Quarantined to {q_path.relative_to(q_path.parent.parent.parent)}[/]")
 
-    result = _scan_quarantined(c, q_path, bundle, meta, identifier)
-    allowed, _reason = should_allow_install(result, force=force)
-    if not allowed:
-        _install_blocked(c, bundle, _scan_block_message(result, identifier), result.verdict,
-                         f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
-        return
-    # Advisory second opinion — warn-and-continue by design (PII-class findings are
-    # informational); the install confirmation below is where the user decides.
-    _print_tier1_advisory(q_path, c)
-    metadata_lines = _format_extra_metadata_lines(extra_metadata)
-    if metadata_lines:
-        c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"))
-
-    # skip_confirm bypasses the prompt (TUI mode, where input() hangs).
-    if not force and not skip_confirm and not _confirm_install(c, bundle, category):
-        shutil.rmtree(q_path, ignore_errors=True)
-        return
-
     try:
-        install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result)
-    except ValueError as exc:
-        _invalid_path(c, bundle, exc, q_path)
-        return
+        result = _scan_quarantined(c, q_path, bundle, meta, identifier)
+        if _installation_scan_failure(c, q_path, bundle, identifier, result, force, skip_confirm):
+            return False
+        _print_tier1_advisory(q_path, c)
+        metadata_lines = _format_extra_metadata_lines(extra_metadata)
+        if metadata_lines:
+            c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"))
+        if not force and not skip_confirm and not _confirm_install(c, bundle, category):
+            return False
+        try:
+            install_dir = install_from_quarantine(q_path, bundle.name, category, bundle, result)
+        except ValueError as exc:
+            _invalid_path(c, bundle, exc, q_path)
+            return False
+    finally:
+        shutil.rmtree(q_path, ignore_errors=True)
     from tools.skills_hub import SKILLS_DIR
     c.print(f"[bold green]Installed:[/] {install_dir.resolve().relative_to(Path(SKILLS_DIR).resolve()).as_posix()}")
     c.print(f"[dim]Files: {', '.join(bundle.files.keys())}[/]\n")
     _announce_blueprint(c, bundle.name)
     _finish_change(c, invalidate_cache, "Skill will be available", "activate")
+    return True
+
+
+def _installation_scan_failure(c, q_path, bundle, identifier, result, force, skip_confirm):
+    """Apply the built-in guard before consulting the optional scanner."""
+    from tools.skills_guard import should_allow_install
+
+    allowed, _reason = should_allow_install(result, force=force)
+    if not allowed:
+        _install_blocked(c, bundle, _scan_block_message(result, identifier), result.verdict,
+                         f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
+        return "scan_blocked"
+    return _install_scanner_failure(c, q_path, skip_confirm)
+
+
+def _install_scanner_failure(c: Console, q_path: Path, skip_confirm: bool) -> Optional[str]:
+    """Return the reason installation must stop, or None after scanner approval."""
+    from hermes_cli.skills_install_scan import InstallDecision, InstallScanError, scan_before_install
+
+    try:
+        report = scan_before_install(q_path)
+    except InstallScanError as exc:
+        _print_error(c, str(exc))
+        return "install_scanner_failed"
+    if report.decision is InstallDecision.BLOCK:
+        _print_error(c, "Install scanner blocked this skill; findings require correction and a new scan.")
+        return "install_scanner_blocked"
+    if report.decision is InstallDecision.REVIEW:
+        c.print(f"Install scanner: {report.active_findings} active finding(s), "
+                f"severity {report.severity}.", markup=False)
+        if skip_confirm or not sys.stdin.isatty():
+            _print_error(c, "Installer approval required; rerun interactively to review this skill.")
+            return "install_scanner_review_required"
+        if not _confirm_or_cancel(c, "Approve these scanner warnings and continue installation?",
+                                  cancel="Installation cancelled; scanner warnings were not approved."):
+            return "install_scanner_review_rejected"
+    return None
 
 
 def _print_tier1_advisory(skill_dir, console) -> None:
@@ -855,7 +886,7 @@ def _has_local_edits(installed: dict) -> bool:
 
 
 def do_update(name: Optional[str] = None, console: Optional[Console] = None,
-              force: bool = False) -> None:
+              force: bool = False) -> bool:
     """Update hub-installed skills. Locally edited ones are skipped unless ``force`` — the
     update rmtree-replaces the user's work, so that must be an explicit choice.
 
@@ -873,9 +904,11 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     updates = [entry for entry in check_for_skill_updates(name=name) if entry.get("status") == "update_available"]
     if not updates:
         c.print("[dim]No updates available.[/]\n")
-        return
+        return True
 
     skipped_local: list[str] = []
+    updated = 0
+    failed = 0
     for entry in updates:
         installed = lock.get_installed(entry["name"])
         category = ""
@@ -891,15 +924,25 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         # Pin to the lockfile's source registry: a bare identifier such as "reddit" would
         # otherwise fuzzy-resolve inside do_install to a same-named skill in a DIFFERENT
         # registry, overwriting the user's files and rewriting the lock's `source`.
-        do_install(entry["identifier"], category=category, force=True, console=c,
-                   source_id=entry.get("source", "") or None)
+        # Only an explicit failure counts against the update. ``do_install`` reports every refusal,
+        # cancellation and scan failure as ``False`` and ``True`` once the skill is activated; an
+        # install step that reports nothing has not failed, so callers that substitute their own
+        # step keep the outcome they got before the pre-activation scan existed.
+        if do_install(entry["identifier"], category=category, force=True, console=c,
+                      source_id=entry.get("source", "") or None) is False:
+            failed += 1
+        else:
+            updated += 1
 
-    if len(updates) > len(skipped_local):
-        c.print(f"[bold green]Updated {len(updates) - len(skipped_local)} skill(s).[/]\n")
+    if updated:
+        c.print(f"[bold green]Updated {updated} skill(s).[/]\n")
+    if failed:
+        c.print(f"[yellow]{failed} skill update(s) did not complete.[/]")
     if skipped_local:
         c.print(f"[dim]{len(skipped_local)} skill(s) kept your local edits: "
                 f"{', '.join(sorted(skipped_local))}.[/]")
         c.print("[dim]Overwrite with: hermes skills update <name> --force[/]\n")
+    return failed == 0 and not skipped_local
 
 
 def do_audit(name: Optional[str] = None, console: Optional[Console] = None,

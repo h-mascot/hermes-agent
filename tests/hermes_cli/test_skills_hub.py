@@ -498,6 +498,25 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
     assert "Updated 1 skill(s)" in sink.getvalue()
 
 
+def test_do_update_counts_reported_install_failure_as_incomplete(monkeypatch, tmp_path):
+    """An install step that reports failure is not counted as updated."""
+    import hermes_cli.skills_hub as cli_hub
+
+    console, sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=False)
+    monkeypatch.setattr(
+        cli_hub, "do_install",
+        lambda identifier, category="", force=False, console=None, source_id=None:
+            installs.append(identifier) or False,
+    )
+
+    assert do_update(console=console) is False
+
+    out = sink.getvalue()
+    assert installs == ["someone/hub-skill"]
+    assert "Updated 1 skill(s)" not in out
+    assert "1 skill update(s) did not complete" in out
+
+
 # ---------------------------------------------------------------------------
 # Stale index entry messages (#3259)
 # ---------------------------------------------------------------------------

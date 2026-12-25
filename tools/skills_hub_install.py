@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import hashlib
 import shutil
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
@@ -155,8 +157,6 @@ def install_from_quarantine(
     # symlink-redirected target.
     install_dir = _resolve_lock_install_path(install_rel_path, safe_skill_name)
     _check_install_target(install_dir)
-    if install_dir.exists():
-        shutil.rmtree(install_dir)
 
     try:
         skill_size = (quarantine_path / "SKILL.md").stat().st_size
@@ -181,15 +181,52 @@ def install_from_quarantine(
             raise ValueError(f"Installed skill contains symlinks, which is not allowed: {rel}")
 
     install_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(quarantine_path), str(install_dir))
-    installed_hash = content_hash(install_dir)
-    HubLockFile().record_install(
-        name=safe_skill_name, source=bundle.source, identifier=bundle.identifier, trust_level=bundle.trust_level,
-        scan_verdict=scan_result.verdict, skill_hash=installed_hash,
-        install_path=install_dir.resolve().relative_to(_skills_dir().resolve()).as_posix(),
-        files=list(bundle.files.keys()), metadata=bundle.metadata,
-        scan_provenance=scan_provenance or getattr(scan_result, "scan_provenance", None),
-    )
+
+    backup_root = None
+    backup = None
+    lock = HubLockFile()
+    original_record = lock.get_installed(safe_skill_name)
+    if install_dir.exists():
+        # Keep the old tree on the same filesystem until files and provenance commit.
+        backup_root = Path(tempfile.mkdtemp(prefix=".skill-rollback-", dir=install_dir.parent))
+        backup = backup_root / safe_skill_name
+        try:
+            install_dir.rename(backup)
+        except BaseException:
+            backup_root.rmdir()
+            raise
+    try:
+        shutil.move(str(quarantine_path), str(install_dir))
+        installed_hash = content_hash(install_dir)
+        lock.record_install(
+            name=safe_skill_name, source=bundle.source, identifier=bundle.identifier, trust_level=bundle.trust_level,
+            scan_verdict=scan_result.verdict, skill_hash=installed_hash,
+            install_path=install_dir.resolve().relative_to(_skills_dir().resolve()).as_posix(),
+            files=list(bundle.files.keys()), metadata=bundle.metadata,
+            scan_provenance=scan_provenance or getattr(scan_result, "scan_provenance", None),
+        )
+    except BaseException:
+        if install_dir.exists():
+            shutil.rmtree(install_dir)
+        if backup is not None:
+            backup.rename(install_dir)
+        if lock.get_installed(safe_skill_name) != original_record:
+            data = lock.load()
+            installed = data.setdefault("installed", {})
+            if original_record is None:
+                installed.pop(safe_skill_name, None)
+            else:
+                installed[safe_skill_name] = original_record
+            lock.save(data)
+        if backup_root is not None:
+            backup_root.rmdir()
+        raise
+    if backup_root is not None:
+        shutil.rmtree(backup_root)
+    if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
+        with suppress(OSError):
+            quarantine_path.parent.rmdir()
+
     append_audit_log("INSTALL", safe_skill_name, bundle.source, bundle.trust_level, scan_result.verdict,
                      installed_hash)
     try:

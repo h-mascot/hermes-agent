@@ -1074,6 +1074,13 @@ skills:
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
+  # Optional local scanner for quarantined Skills Hub installs and updates.
+  # Empty command disables this additional scanner. The built-in guard stays active.
+  # Set command to an argv list using absolute executable/script paths; Hermes appends the staged directory.
+  install_scanner:
+    command: []
+    timeout: 120
+
   # External skill directories — share skills across tools/agents without
   # copying them into ~/.hermes/skills/.  Each path is expanded (~ and ${VAR})
   # and resolved to an absolute path.  External dirs are read-only: skill
